@@ -2,6 +2,7 @@ import math
 from simulator.log import logger
 from utils import config
 from utils.util_function import euclidean_distance_3d, euclidean_distance_2d
+from routing.slrf.slrf import is_obstructed
 
 
 def sinr_calculator(my_drone, main_drones_list, all_transmitting_drones_list):
@@ -94,6 +95,20 @@ def general_path_loss(receiver, transmitter):
         path_loss = (c / (4 * math.pi * fc * distance)) ** alpha
     else:
         path_loss = 1
+
+    obstacles = getattr(receiver.simulator, "obstacles", [])
+    if obstacles and is_obstructed(receiver.coords, transmitter.coords, obstacles):
+        path_loss *= 10 ** (-config.OBSTRUCTION_EXTRA_LOSS_DB / 10)
+
+    dynamic_obstruction = getattr(receiver.simulator, "dynamic_link_obstruction", None)
+    if dynamic_obstruction is not None:
+        extra_loss_db = dynamic_obstruction.extra_loss_db(
+            transmitter.identifier,
+            receiver.identifier,
+            receiver.simulator.env.now,
+        )
+        if extra_loss_db:
+            path_loss *= 10 ** (-extra_loss_db / 10)
 
     return path_loss
 

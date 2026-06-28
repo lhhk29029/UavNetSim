@@ -1,5 +1,7 @@
 import random
 
+from utils import config
+
 
 class ChannelAssigner:
     """
@@ -49,6 +51,16 @@ class ChannelAssigner:
             print('Currently not support~ We are working on it.')
             return -1
 
+    def _stable_home_assignment(self):
+        """Assign each drone a fixed home sub-channel (round-robin by id).
+
+        Unlike per-packet random assignment, a stable home channel lets carrier
+        sense form persistent parallel collision domains: nodes on orthogonal
+        channels do not back off for one another.
+        """
+        channels = config.ORTHOGONAL_CHANNELS
+        return channels[self.my_drone.identifier % len(channels)]
+
     def _dynamic_channel_assignment(self):
             return self.simulator.central_controller.channel_assignment_dict.get(self.my_drone.identifier)
 
@@ -64,4 +76,6 @@ class ChannelAssigner:
             return -1
 
     def channel_assign(self):
+        if getattr(config, "ENABLE_MULTI_CHANNEL_MAC", False):
+            return self._stable_home_assignment()
         return self._random_ondemand_assignment()

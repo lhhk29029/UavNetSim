@@ -40,11 +40,18 @@ class Dsdv:
         self.simulator = simulator
         self.my_drone = my_drone
         self.rng_routing = random.Random(self.my_drone.identifier + self.my_drone.simulator.seed + 10)
-        self.hello_interval = 0.5 * 1e6  # broadcast routing table periodically
-        self.purge_interval = 0.5 * 1e6  # check broken links periodically
+        if config.ENABLE_DSDV_STALE_TABLE:
+            self.hello_interval = config.DSDV_STALE_HELLO_INTERVAL
+            self.purge_interval = config.DSDV_STALE_PURGE_INTERVAL
+        else:
+            self.hello_interval = 0.5 * 1e6  # broadcast routing table periodically
+            self.purge_interval = 0.5 * 1e6  # check broken links periodically
         self.check_interval = 0.6 * 1e6  # check waiting list of drone periodically
         self.routing_table = DsdvRoutingTable(self.simulator.env, my_drone)
+        if config.ENABLE_DSDV_STALE_TABLE:
+            self.routing_table.entry_life_time = config.DSDV_STALE_ENTRY_LIFETIME
         self.processed_hello_packet = []
+        self.last_accepted_update_time = -float("inf")
         self.simulator.env.process(self.broadcast_hello_packet_periodically())
         self.simulator.env.process(self.detect_broken_link_periodically(my_drone))
         self.simulator.env.process(self.check_waiting_list())
@@ -62,7 +69,8 @@ class Dsdv:
             yield self.simulator.env.timeout(self.purge_interval)  # detect the broken link every 0.5s
             flag = self.routing_table.purge()
 
-            if flag == 1:
+            if flag == 1 and not (
+                    config.ENABLE_DSDV_STALE_TABLE and config.DSDV_STALE_DISABLE_IMMEDIATE_UPDATE):
                 config.GL_ID_HELLO_PACKET += 1
 
                 # channel assignment
@@ -81,8 +89,8 @@ class Dsdv:
                 logger.info('At time: %s (us) ---- UAV: %s broadcast a hello packet to announce broken links',
                              self.simulator.env.now, self.my_drone.identifier)
 
-                self.simulator.metrics.control_packet_num += 1
-                self.my_drone.transmitting_queue.put(hello_pkd)
+                if self.simulator.metrics.try_record_control_packet():
+                    self.my_drone.transmitting_queue.put(hello_pkd)
 
     def broadcast_hello_packet(self, my_drone):
         config.GL_ID_HELLO_PACKET += 1
@@ -104,8 +112,8 @@ class Dsdv:
         logger.info('At time: %s (us) ---- UAV: %s has a hello packet to broadcast',
                      self.simulator.env.now, self.my_drone.identifier)
 
-        self.simulator.metrics.control_packet_num += 1
-        self.my_drone.transmitting_queue.put(hello_pkd)
+        if self.simulator.metrics.try_record_control_packet():
+            self.my_drone.transmitting_queue.put(hello_pkd)
 
     def broadcast_hello_packet_periodically(self):
         while True:
@@ -137,6 +145,14 @@ class Dsdv:
 
         return has_route, packet, enquire
 
+    def should_accept_routing_update(self, current_time):
+        if not config.ENABLE_DSDV_STALE_TABLE:
+            return True
+        if current_time - self.last_accepted_update_time < config.DSDV_STALE_ACCEPT_INTERVAL:
+            return False
+        self.last_accepted_update_time = current_time
+        return True
+
     def packet_reception(self, packet, src_drone_id):
         """
         Packet reception at network layer
@@ -152,14 +168,16 @@ class Dsdv:
         current_time = self.simulator.env.now
         if isinstance(packet, DsdvHelloPacket):
             packet_type = packet.type
+            accept_update = self.should_accept_routing_update(current_time)
 
-            if packet_type == 'periodic':
+            if packet_type == 'periodic' and accept_update:
                 self.routing_table.update_item(packet, current_time)
                 # self.routing_table.print_item(self.my_drone)
-            elif packet_type == 'immediate':
+            elif packet_type == 'immediate' and accept_update:
                 self.routing_table.update_item(packet, current_time)
                 packet_id = packet.packet_id
-                if packet_id not in self.processed_hello_packet:
+                if packet_id not in self.processed_hello_packet and not (
+                        config.ENABLE_DSDV_STALE_TABLE and config.DSDV_STALE_DISABLE_IMMEDIATE_UPDATE):
                     self.processed_hello_packet.append(packet_id)
 
                     # channel assignment
@@ -175,8 +193,8 @@ class Dsdv:
                                                 channel_id=channel_id)
                     hello_pkd.transmission_mode = 1  # broadcast
 
-                    self.simulator.metrics.control_packet_num += 1
-                    self.my_drone.transmitting_queue.put(hello_pkd)
+                    if self.simulator.metrics.try_record_control_packet():
+                        self.my_drone.transmitting_queue.put(hello_pkd)
 
         elif isinstance(packet, DataPacket):
             packet_copy = copy.copy(packet)
@@ -240,7 +258,13 @@ class Dsdv:
         elif isinstance(packet, AckPacket):
             data_packet_acked = packet.ack_packet
 
-            self.simulator.metrics.mac_delay.append((self.simulator.env.now - data_packet_acked.first_attempt_time) / 1e3)
+            mac_delay_ms = (self.simulator.env.now - data_packet_acked.first_attempt_time) / 1e3
+            self.simulator.metrics.mac_delay.append(mac_delay_ms)
+            self.simulator.metrics.record_link_success(
+                self.my_drone.identifier,
+                src_drone_id,
+                mac_delay_ms,
+            )
 
             self.my_drone.remove_from_queue(data_packet_acked)
 

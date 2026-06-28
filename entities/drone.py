@@ -15,6 +15,10 @@ from utils.util_function import has_intersection
 from phy.large_scale_fading import sinr_calculator
 
 
+def poisson_packet_rate():
+    return config.BASE_PACKET_RATE * max(config.TRAFFIC_LOAD_FACTOR, 0.05)
+
+
 class Drone:
     """
     Drone implementation
@@ -103,7 +107,38 @@ class Drone:
         self.mac_process_count = 0
         self.enable_blocking = 1  # enable "stop-and-wait" protocol
 
-        self.routing_protocol = Dsdv(self.simulator, self)
+        if config.ROUTING_PROTOCOL == "distance_greedy":
+            from routing.slrf.distance_greedy import DistanceGreedy
+            self.routing_protocol = DistanceGreedy(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "slrf_greedy":
+            from routing.slrf.slrf_greedy import SlrfGreedy
+            self.routing_protocol = SlrfGreedy(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "oracle_slrf":
+            from routing.slrf.oracle_slrf import OracleSlrf
+            self.routing_protocol = OracleSlrf(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "ddqn_slrf":
+            from routing.slrf.ddqn_slrf import DdqnSlrf
+            self.routing_protocol = DdqnSlrf(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "dqn_slrf":
+            from routing.slrf.dqn_slrf import DqnSlrf
+            self.routing_protocol = DqnSlrf(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "ddqn_slrf_nogate":
+            from routing.slrf.ddqn_ablation import DdqnSlrfNoGate
+            self.routing_protocol = DdqnSlrfNoGate(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "ddqn_noslrf":
+            from routing.slrf.ddqn_ablation import DdqnNoSlrf
+            self.routing_protocol = DdqnNoSlrf(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "ddqn_slrf_nodual":
+            from routing.slrf.ddqn_ablation import DdqnSlrfNoDual
+            self.routing_protocol = DdqnSlrfNoDual(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "predictive_drl":
+            from routing.slrf.predictive_drl import PredictiveDrlRouting
+            self.routing_protocol = PredictiveDrlRouting(self.simulator, self)
+        elif config.ROUTING_PROTOCOL == "graphsim_drl":
+            from routing.slrf.graphsim_drl import GraphsimDrl
+            self.routing_protocol = GraphsimDrl(self.simulator, self)
+        else:
+            self.routing_protocol = Dsdv(self.simulator, self)
 
         self.mobility_model = GaussMarkov3D(self)
         # self.motion_controller = VfMotionController(self)
@@ -113,6 +148,10 @@ class Drone:
         self.sleep = False
 
         self.channel_assigner = ChannelAssigner(self.simulator, self)
+        # the sub-channel this drone is currently transmitting on; used by
+        # channel-aware carrier sense so nodes on orthogonal channels do not
+        # block one another during back-off
+        self.current_channel = None
 
         self.env.process(self.generate_data_packet())
         self.env.process(self.feed_packet())
@@ -139,15 +178,25 @@ class Drone:
                     interval of data packets follows exponential distribution
                     """
 
-                    rate = 5  # on average, how many packets are generated in 1s
+                    rate = poisson_packet_rate()  # on average, how many packets are generated in 1s
                     yield self.env.timeout(round(self.rng_drone.expovariate(rate) * 1e6))
 
                 config.GL_ID_DATA_PACKET += 1  # data packet id
 
-                # randomly choose a destination
-                all_candidate_list = [i for i in range(config.NUMBER_OF_DRONES)]
-                all_candidate_list.remove(self.identifier)
-                dst_id = self.rng_drone.choice(all_candidate_list)
+                if config.ENABLE_HOTSPOT_TRAFFIC:
+                    from scenario.urban_delivery import select_hotspot_destination
+                    dst_id = select_hotspot_destination(
+                        rng=self.rng_drone,
+                        src_id=self.identifier,
+                        n_drones=config.NUMBER_OF_DRONES,
+                        hotspot_ids=config.HOTSPOT_DRONE_IDS,
+                        hotspot_probability=config.HOTSPOT_TRAFFIC_PROBABILITY,
+                    )
+                else:
+                    # randomly choose a destination
+                    all_candidate_list = [i for i in range(config.NUMBER_OF_DRONES)]
+                    all_candidate_list.remove(self.identifier)
+                    dst_id = self.rng_drone.choice(all_candidate_list)
                 destination = self.simulator.drones[dst_id]  # obtain the destination drone
 
                 # data packet length
@@ -225,6 +274,7 @@ class Drone:
         while True:
             if not self.sleep:  # if drone still has enough energy to relay packets
                 yield self.env.timeout(10)  # for speed up the simulation
+                self.simulator.metrics.record_queue_length(self.transmitting_queue.qsize())
 
                 if not self.blocking():
                     if not self.transmitting_queue.empty():

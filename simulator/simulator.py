@@ -45,6 +45,13 @@ class Simulator:
         self.n_drones = n_drones  # total number of drones in the simulation
         self.channel_states = channel_states
         self.channel = Channel(self.env)
+        self.obstacles = []
+        self.dynamic_link_obstruction = None
+        if config.ENABLE_URBAN_SCENARIO:
+            from scenario.urban_delivery import build_dynamic_link_obstruction, build_urban_obstacles
+            self.obstacles = build_urban_obstacles(seed=seed)
+            if config.ENABLE_DYNAMIC_OBSTRUCTION:
+                self.dynamic_link_obstruction = build_dynamic_link_obstruction(seed=seed)
 
         self.metrics = Metrics(self)  # use to record the network performance
 
@@ -55,14 +62,16 @@ class Simulator:
         # start_position = start_coords.get_customized_start_point_3d()
 
         self.drones = []
-        print('Seed is: ', self.seed)
+        if config.ENABLE_INIT_PRINT:
+            print('Seed is: ', self.seed)
         for i in range(n_drones):
             if config.HETEROGENEOUS:
                 speed = random.randint(5, 60)
             else:
                 speed = 10
 
-            print('UAV: ', i, ' initial location is at: ', start_position[i], ' speed is: ', speed)
+            if config.ENABLE_INIT_PRINT:
+                print('UAV: ', i, ' initial location is at: ', start_position[i], ' speed is: ', speed)
             drone = Drone(env=env,
                           node_id=i,
                           coords=start_position[i],
@@ -73,10 +82,12 @@ class Simulator:
             self.drones.append(drone)
 
         # scatter_plot_with_spherical_obstacles(self)
-        scatter_plot(self)
+        if config.ENABLE_STATIC_PLOTS:
+            scatter_plot(self)
 
         self.env.process(self.show_performance())
-        self.env.process(self.show_time())
+        if config.ENABLE_PROGRESS_PRINT:
+            self.env.process(self.show_time())
 
     def show_time(self):
         while True:
@@ -88,6 +99,8 @@ class Simulator:
     def show_performance(self):
         yield self.env.timeout(self.total_simulation_time - 1)
 
-        scatter_plot(self)
+        if config.ENABLE_STATIC_PLOTS:
+            scatter_plot(self)
 
-        self.metrics.print_metrics()
+        if config.ENABLE_FINAL_METRICS_PRINT:
+            self.metrics.print_metrics()

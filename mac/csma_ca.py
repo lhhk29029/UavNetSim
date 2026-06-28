@@ -65,6 +65,11 @@ class CsmaCa:
         :return: none
         """
 
+        # record the sub-channel this packet will use so channel-aware carrier
+        # sense (check_channel_availability) can let orthogonal-channel nodes
+        # transmit in parallel
+        self.my_drone.current_channel = pkd.channel_id
+
         transmission_attempt = pkd.number_retransmission_attempt[self.my_drone.identifier]
         contention_window = (config.CW_MIN + 1) * (2 ** (transmission_attempt-1)) - 1
 
@@ -113,6 +118,7 @@ class CsmaCa:
 
                     if transmission_mode == 0:  # for unicast
                         next_hop_id = pkd.next_hop_id
+                        self.simulator.metrics.record_link_attempt(self.my_drone.identifier, next_hop_id)
 
                         pkd.increase_ttl()
                         self.phy.unicast(pkd, next_hop_id)  # note: unicast function should be executed first!
@@ -164,6 +170,8 @@ class CsmaCa:
 
         try:
             yield self.env.timeout(config.ACK_TIMEOUT)
+            self.simulator.metrics.ack_timeout_num += 1
+            self.simulator.metrics.record_link_failure(self.my_drone.identifier, pkd.next_hop_id)
             self.my_drone.routing_protocol.penalize(pkd)
 
             logger.info('At time: %s (us) ---- ACK timeout of packet: %s',
