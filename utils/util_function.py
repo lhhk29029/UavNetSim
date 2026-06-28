@@ -59,11 +59,21 @@ def check_channel_availability(channel_states, sender_drone, drones):
     :return: if the channel is busy, return "False", else, return "True"
     """
 
+    multi_channel = getattr(config, "ENABLE_MULTI_CHANNEL_MAC", False)
+    sender_channel = getattr(sender_drone, "current_channel", None)
+    separation = getattr(config, "CHANNEL_OVERLAP_SEPARATION", 5)
+
     for node_id in channel_states.keys():
         if len(channel_states[node_id].users) != 0:
             if node_id != sender_drone.identifier:
                 d = euclidean_distance_3d(sender_drone.coords, drones[node_id].coords)
                 if d < config.SENSING_RANGE:
+                    if multi_channel and sender_channel is not None:
+                        other_channel = getattr(drones[node_id], "current_channel", None)
+                        # a busy neighbour on an orthogonal sub-channel does not
+                        # occupy our channel, so it must not trigger back-off
+                        if other_channel is not None and abs(sender_channel - other_channel) >= separation:
+                            continue
                     return False
 
     return True
